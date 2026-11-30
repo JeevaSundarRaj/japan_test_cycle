@@ -14,8 +14,20 @@ def browser_type_launch_args(browser_type_launch_args):
     args = browser_type_launch_args.get("args", []) + [
         "--use-fake-ui-for-media-stream",
         "--use-fake-device-for-media-stream",
+        "--autoplay-policy=no-user-gesture-required",
     ]
     return {**browser_type_launch_args, "args": args}
+
+
+@pytest.fixture(autouse=True)
+def _close_contexts(browser):
+    """Close every context a test opened so sessions/WebRTC don't pile up across the run."""
+    yield
+    for ctx in list(browser.contexts):
+        try:
+            ctx.close()
+        except Exception:
+            pass
 
 
 @pytest.fixture(scope="session")
