@@ -1,83 +1,11 @@
 import json
 import re
-import time
 from pathlib import Path
 
-from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 LOCATORS = json.loads((Path(__file__).parent / "locators.json").read_text())
-
-# Init script: remember every RTCPeerConnection so call audio stats can be read later.
-TRACK_PEER_CONNECTIONS = """
-(() => {
-  const Orig = window.RTCPeerConnection;
-  if (!Orig || window.__pcs) return;
-  window.__pcs = [];
-  window.RTCPeerConnection = function (...args) {
-    const pc = new Orig(...args);
-    window.__pcs.push(pc);
-    return pc;
-  };
-  window.RTCPeerConnection.prototype = Orig.prototype;
-})();
-"""
-
-_AUDIO_BYTES_JS = """
-async () => {
-  let rx = 0, tx = 0, energy = 0;
-  for (const pc of window.__pcs || []) {
-    if (pc.connectionState === 'closed') continue;
-    (await pc.getStats()).forEach(r => {
-      if (r.kind !== 'audio') return;
-      if (r.type === 'inbound-rtp') { rx += r.bytesReceived || 0; energy += r.totalAudioEnergy || 0; }
-      if (r.type === 'outbound-rtp') tx += r.bytesSent || 0;
-    });
-  }
-  return {rx, tx, energy};
-}
-"""
-
-_START_CAPTURE_JS = """
-() => {
-  const tracks = [];
-  for (const pc of window.__pcs || []) {
-    if (pc.connectionState === 'closed') continue;
-    for (const r of pc.getReceivers())
-      if (r.track && r.track.kind === 'audio' && r.track.readyState === 'live') tracks.push(r.track);
-  }
-  if (!tracks.length) throw new Error('no remote audio track to capture');
-  const ctx = new AudioContext();
-  ctx.resume();
-  const src = ctx.createMediaStreamSource(new MediaStream(tracks));
-  const proc = ctx.createScriptProcessor(2048, 1, 1);
-  const hop = Math.round(ctx.sampleRate * 0.05);
-  const cap = { ctx, src, proc, rms: [], sum: 0, n: 0, pcm: [], rate: ctx.sampleRate };
-  proc.onaudioprocess = e => {
-    for (const v of e.inputBuffer.getChannelData(0)) {
-      cap.pcm.push(Math.max(-32768, Math.min(32767, Math.round(v * 32768))));
-      cap.sum += v * v; cap.n++;
-      if (cap.n >= hop) { cap.rms.push(Math.sqrt(cap.sum / cap.n)); cap.sum = 0; cap.n = 0; }
-    }
-  };
-  src.connect(proc);
-  const mute = ctx.createGain();
-  mute.gain.value = 0;
-  proc.connect(mute);
-  mute.connect(ctx.destination);
-  window.__cap = cap;
-}
-"""
-
-_STOP_CAPTURE_JS = """
-() => {
-  const cap = window.__cap;
-  cap.src.disconnect(); cap.proc.disconnect(); cap.ctx.close();
-  window.__cap = null;
-  return { rms: cap.rms, pcm: cap.pcm, rate: cap.rate };
-}
-"""
 
 
 class DialerPage:
@@ -105,8 +33,7 @@ class DialerPage:
             return
         button.click()
         # The button's own label matches the text too; the dropdown option is the last match.
-        # Hidden duplicates (e.g. an offscreen persona list) can also match; only click a visible one.
-        self.page.get_by_text(persona, exact=True).filter(visible=True).last.click()
+        self.page.get_by_text(persona, exact=True).last.click()
 
     def restore_caller_id(self, persona: str) -> None:
         self.make_call_button.click()
@@ -253,67 +180,6 @@ class DialerPage:
         self.page.locator(LOCATORS["transferTarget"].format(name)).first.click()
         self.transfer_confirm.or_(self.page.get_by_role("button", name="そのまま転送")).first.click()
 
-    def audio_bytes(self) -> dict:
-        return self.page.evaluate(_AUDIO_BYTES_JS)
-
-    def expect_audio_flowing(self, seconds: float = 3) -> None:
-        """Both directions of the call's WebRTC audio must carry new bytes, and the incoming audio must be non-silent, over the interval."""
-        before = self.audio_bytes()
-        self.page.wait_for_timeout(int(seconds * 1000))
-        after = self.audio_bytes()
-        assert after["rx"] > before["rx"], f"No incoming audio: {before} -> {after}"
-        assert after["tx"] > before["tx"], f"No outgoing audio: {before} -> {after}"
-        # Bytes also flow for silence; rising audio energy means actual sound was received.
-        assert after["energy"] > before["energy"], f"Incoming audio is silent: {before} -> {after}"
-
-    def expect_hearing_audio(self, timeout: float = 30) -> None:
-        """Poll until the call's incoming audio energy rises, i.e. the IVR/greeting is audibly playing."""
-        last = self.audio_bytes()
-        for _ in range(int(timeout * 2)):
-            self.page.wait_for_timeout(500)
-            now = self.audio_bytes()
-            if now["energy"] > last["energy"] + 0.001:
-                return
-            last = now
-        raise AssertionError(f"No audible incoming audio (IVR) within {timeout}s: {last}")
-
-    def capture_audio(self, seconds: float) -> list[float]:
-        """Record the call's incoming audio loudness (RMS per 50 ms) for the given time."""
-        self.page.evaluate(_START_CAPTURE_JS)
-        self.page.wait_for_timeout(int(seconds * 1000))
-        return self.stop_capture()
-
-    def start_capture(self, timeout: float = 30) -> None:
-        """Start recording as soon as the call's remote audio track exists."""
-        deadline = time.time() + timeout
-        while True:
-            try:
-                self.page.evaluate(_START_CAPTURE_JS)
-                return
-            except PlaywrightError:
-                if time.time() > deadline:
-                    raise
-                self.page.wait_for_timeout(200)
-
-    def stop_capture(self) -> list[float]:
-        """Stop recording; returns the loudness envelope. Raw audio is kept in `last_audio` as (rate, int16 samples)."""
-        out = self.page.evaluate(_STOP_CAPTURE_JS)
-        self.last_audio = (out["rate"], out["pcm"])
-        return out["rms"]
-
-    def end_call_if_active(self, timeout: int = 10000) -> None:
-        """Hang up if a call is open (robust to backgrounded windows); no-op otherwise."""
-        try:
-            self.hangup_button.first.wait_for(state="visible", timeout=1500)
-        except PlaywrightTimeoutError:
-            return
-        self.page.bring_to_front()
-        try:
-            self.hangup_button.first.click(timeout=3000)
-        except PlaywrightTimeoutError:
-            self.hangup_button.first.dispatch_event("click")
-        expect(self.hangup_button).to_be_hidden(timeout=timeout)
-
     def hang_up(self) -> None:
         self.hangup_button.click()
         expect(self.hangup_button).to_be_hidden()
@@ -421,12 +287,6 @@ class DialerPage:
         self.callbar_button("追加").click()
         add_input = self.page.locator(LOCATORS["addCallerInput"])
         expect(add_input).to_be_visible(timeout=15000)
-        # The first keystrokes can be dropped while the dialog finishes opening; retype until intact.
-        for _ in range(3):
-            add_input.click()
-            add_input.fill("")
-            add_input.press_sequentially(search, delay=50)
-            if add_input.input_value() == search:
-                break
+        add_input.press_sequentially(search, delay=50)
         self.page.locator(LOCATORS["addCallerResult"].format(name)).first.click()
         self.page.locator(LOCATORS["addCallerConfirm"]).click()

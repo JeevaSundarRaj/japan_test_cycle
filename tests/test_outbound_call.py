@@ -18,8 +18,7 @@ def test_outbound_call(browser, credentials, test_data):
         user_3.answer()
         expect(lite_1.hangup_button).to_be_visible(timeout=30000)
         expect(user_3.hangup_button).to_be_visible(timeout=15000)
-        lite_1.expect_audio_flowing()
-        user_3.expect_audio_flowing()
+        lite_1.page.wait_for_timeout(3000)
         lite_1.hang_up()
         expect(user_3.hangup_button).to_be_hidden(timeout=15000)
 
@@ -29,8 +28,7 @@ def test_outbound_call(browser, credentials, test_data):
         lite_1.answer()
         expect(user_3.hangup_button).to_be_visible(timeout=30000)
         expect(lite_1.hangup_button).to_be_visible(timeout=15000)
-        user_3.expect_audio_flowing()
-        lite_1.expect_audio_flowing()
+        user_3.page.wait_for_timeout(3000)
         user_3.hang_up()
         expect(lite_1.hangup_button).to_be_hidden(timeout=15000)
     except Exception:

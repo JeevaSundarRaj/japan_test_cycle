@@ -4,7 +4,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
-from pages.dialer_page import TRACK_PEER_CONNECTIONS, DialerPage
+from pages.dialer_page import DialerPage
 from pages.login_page import LoginPage
 from pages.messaging_page import MessagingPage
 
@@ -29,7 +29,6 @@ def _minutes_between(start, end):
 
 def _logged_in_page(browser, creds, app_url):
     context = browser.new_context(permissions=["microphone", "camera", "notifications"])
-    context.add_init_script(TRACK_PEER_CONNECTIONS)
     page = context.new_page()
     LoginPage(page).login(creds["email"], creds["password"])
     page.goto(app_url)
@@ -74,8 +73,6 @@ def _start_call(browser, credentials, app_url, extra_users=()):
     keys = ["lite_1_user", "lite_2_user", *extra_users]
     pages = {k: _logged_in_page(browser, credentials[k], app_url) for k in keys}
     dialers = {k: DialerPage(p) for k, p in pages.items()}
-    for d in dialers.values():  # clear calls left over from an earlier run
-        d.end_call_if_active()
 
     try:
         dialers["lite_1_user"].call("Lite 2")

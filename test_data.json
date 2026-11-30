@@ -8,7 +8,5 @@
   "assistant_notification_text": "lite 1 JP への着信",
   "transfer_notification_text": "転送 from",
   "support_default_persona": "Support JP",
-  "transcript_wait_seconds": 30,
-  "cc_number": "050-1749-9613",
-  "dept_number": "050-1749-9615"
+  "transcript_wait_seconds": 30
 }

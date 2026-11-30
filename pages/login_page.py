@@ -11,7 +11,7 @@ class LoginPage:
         self.submit = page.get_by_role("button", name="Log in to Dialpad")
 
     def login(self, email: str, password: str) -> None:
-        self.page.goto(self.URL, wait_until="domcontentloaded", timeout=60000)
+        self.page.goto(self.URL)
         self.email.fill(email)
         self.password.fill(password)
         self.submit.click()
