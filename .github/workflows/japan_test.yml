@@ -2,7 +2,7 @@ name: Japan Test Cycle
 
 on:
   schedule:
-    - cron: "0 0 * * 3"   # every Wednesday 00:00 UTC (09:00 JST)
+    - cron: "30 23 * * 2" # every Wednesday 05:00 IST (Tuesday 23:30 UTC) 
   workflow_dispatch:
 
 jobs:
